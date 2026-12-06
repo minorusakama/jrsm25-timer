@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="発表タイマー">
+<title>発表タイマー</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="theme-color" content="#14532d">
+<style>
+  :root { --bg:#14532d; --fg:#ffffff; }
+  * { box-sizing:border-box; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font-family:-apple-system,"Hiragino Sans","Hiragino Kaku Gothic ProN",sans-serif; overflow:hidden; }
+  body { transition:background .4s; touch-action:manipulation; }
+  #stage { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; cursor:pointer; }
+  #phase { font-size:7vmin; font-weight:700; letter-spacing:.05em; margin-bottom:1vmin; }
+  #time { font-size:min(38vmin, 24vw); font-weight:800; line-height:1; font-variant-numeric:tabular-nums; }
+  #sub { font-size:4.5vmin; margin-top:2vmin; opacity:.9; }
+  #hint { position:absolute; bottom:2vmin; left:0; right:0; text-align:center; font-size:2.6vmin; opacity:.55; }
+  #bar { position:absolute; z-index:2; top:0; left:0; right:0; display:flex; gap:1.2vmin; padding:1.5vmin; justify-content:center; flex-wrap:wrap; }
+  #bar button { font-size:2.8vmin; padding:1vmin 2vmin; border-radius:1.2vmin; border:2px solid rgba(255,255,255,.6);
+    background:rgba(0,0,0,.25); color:#fff; font-weight:700; }
+  #bar button.on { background:#fff; color:#111; }
+  #bar .sep { width:2vmin; }
+  #bar .lbl { font-size:2.8vmin; align-self:center; opacity:.85; }
+  body.running #bar, body.running #hint { opacity:0; pointer-events:none; transition:opacity .4s; }
+  body.blink { animation:blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { background:#000000; } }
+</style>
+</head>
+<body>
+<div id="bar">
+  <span class="lbl">発表</span>
+  <button data-d="talk" data-v="-1">−</button><button id="talkMin" disabled>12分</button><button data-d="talk" data-v="1">＋</button>
+  <span class="sep"></span>
+  <span class="lbl">質疑</span>
+  <button data-d="qa" data-v="-1">−</button><button id="qaMin" disabled>3分</button><button data-d="qa" data-v="1">＋</button>
+  <span class="sep"></span>
+  <span class="lbl">予告</span>
+  <button data-d="warn" data-v="-1">−</button><button id="warnMin" disabled>残り2分</button><button data-d="warn" data-v="1">＋</button>
+  <span class="sep"></span>
+  <button id="preset">一般講演（12＋3）に戻す</button>
+</div>
+
+<div id="stage">
+  <div id="phase">待機中</div>
+  <div id="time">12:00</div>
+  <div id="sub">発表 12分・質疑 3分</div>
+</div>
+<div id="hint">タップ／リモコン「次へ」＝スタート・一時停止　　長押し／リモコン「戻る」＝リセット</div>
+
+<script>
+(() => {
+  const KEY = 'jrsm25-timer-v1';
+  const DEF = { talk: 12, qa: 3, warn: 2 };
+  let cfg = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}'));
+  let startAt = null, acc = 0, timer = null, wakeLock = null;
+
+  const $ = id => document.getElementById(id);
+  const fmt = s => { s = Math.max(0, Math.floor(s)); return Math.floor(s/60) + ':' + String(s%60).padStart(2,'0'); };
+  const elapsed = () => acc + (startAt ? (Date.now() - startAt) / 1000 : 0);
+
+  function save() { localStorage.setItem(KEY, JSON.stringify(cfg)); }
+  function labels() {
+    $('talkMin').textContent = cfg.talk + '分';
+    $('qaMin').textContent = cfg.qa + '分';
+    $('warnMin').textContent = '残り' + cfg.warn + '分';
+  }
+
+  function render() {
+    const e = elapsed(), T = cfg.talk * 60, Q = cfg.qa * 60, W = cfg.warn * 60;
+    let bg, phase, time, sub, blink = false;
+    if (!startAt && acc === 0) {
+      bg = '#1f2937'; phase = '待機中'; time = fmt(T); sub = `発表 ${cfg.talk}分・質疑 ${cfg.qa}分`;
+    } else if (e < T - W) {
+      bg = '#14532d'; phase = '発表　残り'; time = fmt(T - e); sub = `発表 ${cfg.talk}分`;
+    } else if (e < T) {
+      bg = '#a16207'; phase = 'まもなく発表終了　残り'; time = fmt(T - e); sub = 'まとめに入ってください';
+    } else if (e < T + Q) {
+      bg = '#b91c1c'; phase = '質疑応答　残り'; time = fmt(T + Q - e); sub = '発表時間を過ぎました';
+    } else {
+      bg = '#7f1d1d'; phase = '時間です'; time = '+' + fmt(e - T - Q); sub = '終了してください'; blink = true;
+    }
+    if (startAt === null && acc > 0) sub = '一時停止中';
+    document.body.style.background = bg;
+    document.body.classList.toggle('blink', blink && startAt !== null);
+    $('phase').textContent = phase; $('time').textContent = time; $('sub').textContent = sub;
+  }
+
+  async function keepAwake() {
+    try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => wakeLock = null); } } catch (_) {}
+  }
+  function goFull() {  // Android の Chrome などで、アドレスバーを消して画面いっぱいにする
+    try { const d = document.documentElement; if (!document.fullscreenElement && d.requestFullscreen) d.requestFullscreen().catch(() => {}); } catch (_) {}
+  }
+  function toggle() {
+    if (startAt) { acc = elapsed(); startAt = null; clearInterval(timer); timer = null; document.body.classList.remove('running'); }
+    else { startAt = Date.now(); timer = setInterval(render, 200); document.body.classList.add('running'); keepAwake(); goFull(); }
+    render();
+  }
+  function reset() {
+    startAt = null; acc = 0; clearInterval(timer); timer = null;
+    document.body.classList.remove('running', 'blink'); render();
+  }
+
+  // タップ＝スタート／一時停止、長押し（0.8秒）＝リセット
+  let pressT = null, longDone = false;
+  const stage = $('stage');
+  stage.addEventListener('pointerdown', () => { longDone = false; pressT = setTimeout(() => { longDone = true; reset(); }, 800); });
+  stage.addEventListener('pointerup', () => { clearTimeout(pressT); if (!longDone) toggle(); });
+  stage.addEventListener('pointercancel', () => clearTimeout(pressT));
+
+  // キーボード・プレゼン用リモコン（多くは PageDown/PageUp か矢印キーを送る）
+  document.addEventListener('keydown', ev => {
+    const k = ev.key;
+    if ([' ', 'Enter', 'ArrowRight', 'ArrowDown', 'PageDown', 'n', 'N'].includes(k)) { ev.preventDefault(); toggle(); }
+    else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'r', 'R', 'Escape', 'Backspace', 'p', 'P'].includes(k)) { ev.preventDefault(); reset(); }
+  });
+
+  // 時間の設定（動いていないときだけ）
+  document.querySelectorAll('#bar button[data-d]').forEach(b => b.addEventListener('click', () => {
+    const d = b.dataset.d, v = +b.dataset.v;
+    const lim = { talk: [1, 90], qa: [0, 30], warn: [0, 10] }[d];
+    cfg[d] = Math.min(lim[1], Math.max(lim[0], cfg[d] + v));
+    if (cfg.warn >= cfg.talk) cfg.warn = Math.max(0, cfg.talk - 1);
+    save(); labels(); reset();
+  }));
+  $('preset').addEventListener('click', () => { cfg = Object.assign({}, DEF); save(); labels(); reset(); });
+
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && startAt) keepAwake(); });
+
+  // 見本の表示（?t=秒 で、その経過時間の画面を出す。動作確認用）
+  const q = new URLSearchParams(location.search).get('t');
+  if (q !== null) { acc = +q; }
+  labels(); render();
+})();
+</script>
+<script>if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');</script>
+</body>
+</html>
