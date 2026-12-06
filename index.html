@@ -44,6 +44,8 @@
   <button data-d="warn" data-v="-1">−</button><button id="warnMin" disabled>残り2分</button><button data-d="warn" data-v="1">＋</button>
   <span class="sep"></span>
   <button id="preset">一般講演（12＋3）に戻す</button>
+  <span class="sep"></span>
+  <button id="snd">音：あり</button><button id="test">音を試す</button>
 </div>
 
 <div id="stage">
@@ -51,12 +53,12 @@
   <div id="time">12:00</div>
   <div id="sub">発表 12分・質疑 3分</div>
 </div>
-<div id="hint">タップ／リモコン「次へ」＝スタート・一時停止　　長押し／リモコン「戻る」＝リセット</div>
+<div id="hint">タップ／リモコン「次へ」＝スタート・一時停止　　長押し／リモコン「戻る」＝リセット　　音＝10分1回・12分2回・15分3回</div>
 
 <script>
 (() => {
   const KEY = 'jrsm25-timer-v1';
-  const DEF = { talk: 12, qa: 3, warn: 2 };
+  const DEF = { talk: 12, qa: 3, warn: 2, sound: true };
   let cfg = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}'));
   let startAt = null, acc = 0, timer = null, wakeLock = null;
 
@@ -70,6 +72,36 @@
     $('qaMin').textContent = cfg.qa + '分';
     $('warnMin').textContent = '残り' + cfg.warn + '分';
   }
+
+  // ── 合図の音（ベルの代わり／ベルと一緒に）：予告で1回・発表終了で2回・質疑終了で3回 ──
+  let actx = null; const fired = new Set(); window.__rings = [];
+  function unlockAudio() {
+    try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch (_) {}
+  }
+  function ding(at) {  // 鐘のような音（基音と倍音を指数で減衰）
+    [[880, 0.55], [1760, 0.25], [2640, 0.12]].forEach(([f, g]) => {
+      const o = actx.createOscillator(), v = actx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      v.gain.setValueAtTime(0.0001, at); v.gain.exponentialRampToValueAtTime(g, at + 0.01);
+      v.gain.exponentialRampToValueAtTime(0.0001, at + 1.6);
+      o.connect(v).connect(actx.destination); o.start(at); o.stop(at + 1.7);
+    });
+  }
+  function ring(n) {
+    window.__rings.push(n);
+    if (!cfg.sound) return;
+    unlockAudio(); if (!actx) return;
+    const t0 = actx.currentTime + 0.05;
+    for (let i = 0; i < n; i++) ding(t0 + i * 0.7);
+  }
+  function checkBells(e, T, Q, W) {
+    if (startAt === null) return;
+    [[T - W, 1, 'w'], [T, 2, 't'], [T + Q, 3, 'q']].forEach(([at, n, k]) => {
+      if (W === 0 && k === 'w') return;
+      if (e >= at && !fired.has(k)) { fired.add(k); if (e - at < 3) ring(n); }
+    });
+  }
+  function sndLabel() { $('snd').textContent = cfg.sound ? '音：あり' : '音：なし'; $('snd').classList.toggle('on', cfg.sound); }
 
   function render() {
     const e = elapsed(), T = cfg.talk * 60, Q = cfg.qa * 60, W = cfg.warn * 60;
@@ -89,6 +121,7 @@
     document.body.style.background = bg;
     document.body.classList.toggle('blink', blink && startAt !== null);
     $('phase').textContent = phase; $('time').textContent = time; $('sub').textContent = sub;
+    checkBells(e, T, Q, W);
   }
 
   async function keepAwake() {
@@ -99,11 +132,11 @@
   }
   function toggle() {
     if (startAt) { acc = elapsed(); startAt = null; clearInterval(timer); timer = null; document.body.classList.remove('running'); }
-    else { startAt = Date.now(); timer = setInterval(render, 200); document.body.classList.add('running'); keepAwake(); goFull(); }
+    else { startAt = Date.now(); timer = setInterval(render, 200); document.body.classList.add('running'); keepAwake(); goFull(); unlockAudio(); }
     render();
   }
   function reset() {
-    startAt = null; acc = 0; clearInterval(timer); timer = null;
+    startAt = null; acc = 0; clearInterval(timer); timer = null; fired.clear();
     document.body.classList.remove('running', 'blink'); render();
   }
 
@@ -129,14 +162,16 @@
     if (cfg.warn >= cfg.talk) cfg.warn = Math.max(0, cfg.talk - 1);
     save(); labels(); reset();
   }));
-  $('preset').addEventListener('click', () => { cfg = Object.assign({}, DEF); save(); labels(); reset(); });
+  $('preset').addEventListener('click', () => { cfg = Object.assign({}, DEF); save(); labels(); sndLabel(); reset(); });
+  $('snd').addEventListener('click', () => { cfg.sound = !cfg.sound; save(); sndLabel(); if (cfg.sound) { unlockAudio(); ring(1); } });
+  $('test').addEventListener('click', () => { unlockAudio(); const s0 = cfg.sound; cfg.sound = true; ring(1); cfg.sound = s0; });
 
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && startAt) keepAwake(); });
 
   // 見本の表示（?t=秒 で、その経過時間の画面を出す。動作確認用）
   const q = new URLSearchParams(location.search).get('t');
   if (q !== null) { acc = +q; }
-  labels(); render();
+  labels(); sndLabel(); render();
 })();
 </script>
 <script>if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');</script>
